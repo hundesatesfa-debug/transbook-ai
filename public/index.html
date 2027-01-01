@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TransBook AI — Translate whole books</title>
+<meta name="description" content="Upload a PDF or DOCX book of 100 to 1000 pages, translate it free with Gemini (no card) or MyMemory (no key), design the interior and cover, and download PDF, DOCX or EPUB.">
+<link rel="stylesheet" href="/styles.css">
+<script>try{var t=localStorage.getItem("transbook-theme");if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+</head>
+<body>
+<header class="topbar">
+  <button class="brand" data-go="landing" type="button">TransBook <span>AI</span></button>
+  <nav class="topnav" aria-label="Main">
+    <button data-go="dashboard" type="button">Dashboard</button>
+    <button data-go="library" type="button">My Books</button>
+    <button data-go="upload" type="button">New Book</button>
+    <button data-go="templates" type="button">Templates</button>
+    <button data-go="cover" type="button">Cover Studio</button>
+  </nav>
+  <div class="top-actions">
+    <button id="themeToggle" class="ghost-btn" type="button" aria-label="Switch dark or light mode">Light</button>
+    <button id="profileBtn" class="ghost-btn" type="button">Sign in</button>
+  </div>
+</header>
+
+<main>
+<!-- 1 Landing -->
+<section class="screen active" data-screen="landing">
+  <div class="hero">
+    <p class="eyebrow">Whole-book translation</p>
+    <h1>Translate. Design. Publish your book.</h1>
+    <p class="sub">Upload a PDF or DOCX book — 100, 500, even 1000 pages. Translate it free, design the inside and the cover, then download it ready to share.</p>
+    <div class="row">
+      <button class="primary-btn big" data-go="upload" type="button">Start a book</button>
+      <button class="ghost-btn big" id="heroSampleBtn" type="button">Try a sample book</button>
+    </div>
+    <p class="note">Free engines: Gemini (no card) and MyMemory (no key). Your file stays on your device; only extracted text is sent for translation.</p>
+  </div>
+  <div class="grid3">
+    <article class="card"><h3>1. Upload</h3><p>PDF, DOCX or pasted text. Chapters, headings, lists, quotes and tables are detected automatically.</p></article>
+    <article class="card"><h3>2. Translate</h3><p>Part by part, with progress, pause and resume. Finished parts are saved, so a big book can continue tomorrow.</p></article>
+    <article class="card"><h3>3. Design &amp; download</h3><p>Classic, Modern, Academic, Novel or Custom interior, a cover you design here, then PDF, DOCX, EPUB, TXT or HTML.</p></article>
+  </div>
+  <div class="card wide">
+    <h3>Honest limits</h3>
+    <p>Scanned, image-only PDFs have no text to extract and need OCR first — TransBook AI detects and tells you instead of making an empty book. MOBI is not generated; EPUB covers e-readers and converts easily. Free engines have daily limits.</p>
+  </div>
+</section>
+
+<!-- 2 Sign in (local profile) -->
+<section class="screen" data-screen="signin">
+  <div class="narrow card">
+    <h2>Your profile on this device</h2>
+    <p class="muted">This is a local profile only — it is saved in this browser so the app can greet you and keep your library tidy. It is not a public account, there is no password, and nothing is sent anywhere.</p>
+    <label class="field"><span>Your name</span><input id="profileName" type="text" placeholder="e.g. Liiban" autocomplete="name"></label>
+    <label class="field"><span>Email (optional, stays on this device)</span><input id="profileEmail" type="email" placeholder="you@example.com" autocomplete="email"></label>
+    <div class="row">
+      <button id="saveProfileBtn" class="primary-btn" type="button">Save profile</button>
+      <button id="clearProfileBtn" class="ghost-btn" type="button">Remove profile</button>
+    </div>
+    <p id="profileStatus" class="note" role="status"></p>
+  </div>
+</section>
+
+<!-- 3 Dashboard -->
+<section class="screen" data-screen="dashboard">
+  <h2 id="dashTitle">Dashboard</h2>
+  <p class="muted">Real numbers from books saved on this device.</p>
+  <div class="grid4" id="dashStats"></div>
+  <div class="card wide">
+    <h3>Continue</h3>
+    <div id="dashRecent"><p class="muted">No saved books yet. Start your first book.</p></div>
+    <button class="primary-btn" data-go="upload" type="button">New book</button>
+  </div>
+</section>
+
+<!-- 4 My Books -->
+<section class="screen" data-screen="library">
+  <div class="screen-head"><div><h2>My Books</h2><p class="muted">Translated books saved on this device.</p></div>
+  <button class="primary-btn" data-go="upload" type="button">New book</button></div>
+  <div id="libraryGrid" class="library-grid"><p class="muted">No saved books yet.</p></div>
+</section>
+
+<!-- 5 New book upload -->
+<section class="screen" data-screen="upload">
+  <h2>New book</h2>
+  <p class="muted">PDF, DOCX or text — books of 100 to 1000 pages are welcome.</p>
+  <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Drop a PDF, DOCX or text book here, or click to choose a file">
+    <p><strong>Drop your book here</strong></p>
+    <p class="muted">or click to choose a file. The file stays on your device; only extracted text is sent for translation.</p>
+    <input id="fileInput" type="file" accept="application/pdf,.pdf,.docx,.txt,text/plain" hidden>
+  </div>
+  <div class="row">
+    <button id="sampleBtn" class="ghost-btn" type="button">Try a sample book</button>
+    <span id="bookInfo" class="muted" role="status"></span>
+  </div>
+  <div class="row">
+    <label class="field inline"><span>Pages</span>
+      <select id="pageMode"><option value="all" selected>All pages</option><option value="range">Page range</option></select></label>
+    <label class="field inline range-only" hidden><span>From</span><input id="pageFrom" type="number" min="1" value="1"></label>
+    <label class="field inline range-only" hidden><span>To</span><input id="pageTo" type="number" min="1" value="10"></label>
+    <button id="extractBtn" class="ghost-btn" type="button" hidden>Extract pages</button>
+  </div>
+  <progress id="extractProgress" max="100" value="0" hidden></progress>
+  <details class="card wide"><summary>Or paste text instead</summary>
+    <textarea id="pasteText" placeholder="Paste book text here…" spellcheck="false"></textarea>
+    <button id="usePasteBtn" class="ghost-btn" type="button">Use this text</button>
+  </details>
+  <p id="uploadError" class="error" role="alert" hidden></p>
+</section>
+
+<!-- 6 Analysis + language/engine -->
+<section class="screen" data-screen="analysis">
+  <h2>Book analysis</h2>
+  <div class="grid4" id="analysisStats"></div>
+  <div class="card wide">
+    <h3>Language and engine</h3>
+    <div class="controls">
+      <label class="field" id="sourceField"><span>Translate from</span>
+        <select id="sourceLanguage">
+          <option value="en" selected>English</option><option value="am">Amharic</option>
+          <option value="om">Afan Oromo</option><option value="ti">Tigrinya</option>
+          <option value="ar">Arabic</option><option value="fr">French</option>
+          <option value="es">Spanish</option><option value="pt">Portuguese</option>
+          <option value="de">German</option><option value="it">Italian</option>
+          <option value="ru">Russian</option><option value="zh">Chinese (Simplified)</option>
+        </select></label>
+      <label class="field"><span>Translate to</span>
+        <select id="targetLanguage">
+          <option value="am" selected>Amharic</option><option value="om">Afan Oromo</option>
+          <option value="en">English</option><option value="ti">Tigrinya</option>
+          <option value="ar">Arabic</option><option value="fr">French</option>
+          <option value="es">Spanish</option><option value="pt">Portuguese</option>
+          <option value="de">German</option><option value="it">Italian</option>
+          <option value="nl">Dutch</option><option value="ru">Russian</option>
+          <option value="uk">Ukrainian</option><option value="tr">Turkish</option>
+          <option value="fa">Persian</option><option value="ur">Urdu</option>
+          <option value="hi">Hindi</option><option value="bn">Bengali</option>
+          <option value="sw">Swahili</option><option value="so">Somali</option>
+          <option value="zh">Chinese (Simplified)</option><option value="ja">Japanese</option>
+          <option value="ko">Korean</option>
+        </select></label>
+      <fieldset class="field engine-field"><legend>Engine</legend>
+        <div class="segmented" role="radiogroup" aria-label="Translation engine">
+          <label><input type="radio" name="engine" value="auto" checked><span>Auto</span></label>
+          <label><input type="radio" name="engine" value="gemini"><span>Gemini · Free, no card</span></label>
+          <label><input type="radio" name="engine" value="mymemory"><span>MyMemory · Free, no key</span></label>
+          <label><input type="radio" name="engine" value="microsoft"><span>Microsoft</span></label>
+          <label><input type="radio" name="engine" value="google"><span>Google</span></label>
+          <label><input type="radio" name="engine" value="amazon"><span>Amazon</span></label>
+        </div></fieldset>
+    </div>
+    <p id="engineNote" class="note"></p>
+    <p id="estimate" class="note"></p>
+    <details><summary>Access code</summary>
+      <label class="field"><span>Only if the site owner set one</span>
+      <input id="accessCode" type="password" autocomplete="off" placeholder="Access code"></label>
+    </details>
+    <button id="toWorkspaceBtn" class="primary-btn big" type="button">Continue to translation</button>
+  </div>
+</section>
+
+<!-- 7 Translation workspace -->
+<section class="screen" data-screen="workspace">
+  <h2>Translation workspace</h2>
+  <p id="workspaceInfo" class="muted">Load a book first.</p>
+  <div class="card wide">
+    <div class="row">
+      <button id="translateBtn" class="primary-btn big" type="button" disabled>Translate book</button>
+      <button id="pauseBtn" class="ghost-btn" type="button" hidden>Pause</button>
+      <button id="cancelBtn" class="ghost-btn" type="button" hidden>Cancel</button>
+    </div>
+    <progress id="translateProgress" max="100" value="0" hidden></progress>
+    <p id="status" class="muted" role="status"></p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p class="note">Progress is saved on this device after every part. You can close the tab and continue later.</p>
+    <div class="row">
+      <button class="ghost-btn" data-go="review" type="button">Review translation</button>
+      <button class="ghost-btn" data-go="templates" type="button">Choose interior</button>
+      <button class="ghost-btn" data-go="preview" type="button">Preview &amp; download</button>
+    </div>
+  </div>
+</section>
+
+<!-- 8 Review editor -->
+<section class="screen" data-screen="review">
+  <h2>Review editor</h2>
+  <p class="muted">Original on the left, translation on the right. Edit the translation directly — changes are used in preview and downloads.</p>
+  <div class="row">
+    <button id="reviewPrev" class="ghost-btn" type="button">← Previous</button>
+    <span id="reviewLabel" class="muted">Nothing to review yet</span>
+    <button id="reviewNext" class="ghost-btn" type="button">Next →</button>
+    <button id="reviewSaveBtn" class="primary-btn" type="button">Save to My Books</button>
+  </div>
+  <div id="reviewList" class="review-list"></div>
+</section>
+
+<!-- 9 Template gallery -->
+<section class="screen" data-screen="templates">
+  <h2>Interior templates</h2>
+  <p class="muted">Pick a starting style. You can fine-tune everything in the designer.</p>
+  <div class="template-grid" id="templateGrid"></div>
+</section>
+
+<!-- 10 Interior designer -->
+<section class="screen" data-screen="designer">
+  <h2>Interior designer</h2>
+  <div class="designer-layout">
+    <div class="card">
+      <label class="field"><span>Template</span>
+        <select id="template">
+          <option value="classic" selected>Classic</option><option value="modern">Modern</option>
+          <option value="academic">Academic</option><option value="novel">Novel</option>
+          <option value="custom">Custom</option>
+        </select></label>
+      <label class="field"><span>Page size</span>
+        <select id="pageSize"><option value="A4" selected>A4</option><option value="A5">A5</option><option value="Letter">Letter</option></select></label>
+      <label class="field"><span>Font size</span>
+        <select id="fontSize"><option value="15">Small</option><option value="17" selected>Normal</option><option value="19">Large</option></select></label>
+      <label class="field"><span>Line spacing</span>
+        <select id="lineSpacing"><option value="1.5">Tight</option><option value="1.75" selected>Normal</option><option value="2">Wide</option></select></label>
+      <label class="field"><span>Margins</span>
+        <select id="margins"><option value="14">Narrow</option><option value="20" selected>Normal</option><option value="28">Wide</option></select></label>
+      <div class="custom-only" hidden>
+        <label class="field"><span>Font</span>
+          <select id="fontFamily">
+            <option value="Georgia, 'Times New Roman', serif" selected>Serif</option>
+            <option value="-apple-system, 'Segoe UI', Roboto, Arial, sans-serif">Sans</option>
+            <option value="'Courier New', monospace">Mono</option>
+          </select></label>
+        <label class="field"><span>Chapter style</span>
+          <select id="chapterStyle"><option value="center" selected>Centered</option><option value="left">Left</option><option value="smallcaps">Small caps</option></select></label>
+      </div>
+      <label class="check"><input id="titlePage" type="checkbox" checked> Title page</label>
+      <label class="check"><input id="includeToc" type="checkbox" checked> Contents page</label>
+      <label class="check"><input id="pageNumbers" type="checkbox" checked> Page numbers</label>
+      <label class="check"><input id="dropCap" type="checkbox"> Drop caps</label>
+      <label class="check"><input id="pageBorder" type="checkbox"> Page border</label>
+      <label class="field"><span>Book title</span><input id="docTitle" type="text" placeholder="Book title"></label>
+      <label class="field"><span>Author (optional)</span><input id="docAuthor" type="text" placeholder="Author"></label>
+      <button class="primary-btn" data-go="preview" type="button">See live preview</button>
+    </div>
+    <article id="designerPreview" class="preview classic"><div id="designerPreviewBody"></div></article>
+  </div>
+</section>
+
+<!-- 11 Live page preview + download -->
+<section class="screen" data-screen="preview">
+  <h2>Live preview</h2>
+  <div class="preview-nav">
+    <button id="prevPageBtn" class="ghost-btn" type="button">← Prev</button>
+    <span id="pageLabel" class="muted">No book yet</span>
+    <button id="nextPageBtn" class="ghost-btn" type="button">Next →</button>
+  </div>
+  <article id="preview" class="preview classic"><div id="previewBody"></div></article>
+  <div class="card wide">
+    <h3>Download your book</h3>
+    <div class="row">
+      <button id="pdfBtn" class="primary-btn" type="button" disabled>Download PDF</button>
+      <button id="downloadDocxBtn" class="ghost-btn" type="button" disabled>Download DOCX</button>
+      <button id="downloadEpubBtn" class="ghost-btn" type="button" disabled>Download EPUB</button>
+      <button id="downloadTxtBtn" class="ghost-btn" type="button" disabled>Download .txt</button>
+      <button id="downloadHtmlBtn" class="ghost-btn" type="button" disabled>Download .html</button>
+      <button class="ghost-btn" data-go="cover" type="button">Design the cover</button>
+    </div>
+    <p class="note">PDF uses your browser's print dialog — choose “Save as PDF”. MOBI is not generated; EPUB covers e-readers.</p>
+  </div>
+</section>
+
+<!-- 12 Cover Studio -->
+<section class="screen" data-screen="cover">
+  <h2>Cover Studio</h2>
+  <p class="muted">Covers are generated in your browser. Download as PNG.</p>
+  <div class="designer-layout">
+    <div class="card">
+      <label class="field"><span>Title</span><input id="coverTitle" type="text" placeholder="Book title"></label>
+      <label class="field"><span>Subtitle</span><input id="coverSubtitle" type="text" placeholder="Subtitle (optional)"></label>
+      <label class="field"><span>Author</span><input id="coverAuthor" type="text" placeholder="Author name"></label>
+      <label class="field"><span>Design</span>
+        <select id="coverStyle">
+          <option value="classic" selected>Classic</option><option value="modern">Modern</option>
+          <option value="minimal">Minimal</option><option value="band">Band</option>
+        </select></label>
+      <label class="field"><span>Colour</span>
+        <select id="coverColor">
+          <option value="#0b1f3a" selected>Deep navy</option><option value="#14532d">Forest</option>
+          <option value="#7f1d1d">Burgundy</option><option value="#3b0764">Plum</option>
+          <option value="#111827">Charcoal</option><option value="#f5f0e6">Cream</option>
+        </select></label>
+      <button id="coverDownloadBtn" class="primary-btn" type="button">Download cover PNG</button>
+    </div>
+    <div class="cover-wrap"><canvas id="coverCanvas" width="800" height="1200" aria-label="Cover preview"></canvas></div>
+  </div>
+</section>
+</main>
+
+<footer class="footer">
+  <p>TransBook AI — your book file never leaves your device. Extracted text is sent to the engine you choose. API keys stay on the server.</p>
+</footer>
+<div id="printArea" aria-hidden="true"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

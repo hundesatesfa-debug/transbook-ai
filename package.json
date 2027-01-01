@@ -1,0 +1,14 @@
+{
+  "description": "TransBook AI: upload a PDF/DOCX book (100-1000 pages), translate it free with Gemini (no card) or MyMemory (no key), or with Microsoft, Amazon or Google, and download the translated book as PDF, DOCX or EPUB in your chosen layout.",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "transbook-ai",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test_api.mjs test_book.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}
