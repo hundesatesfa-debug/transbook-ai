@@ -312,7 +312,7 @@ export function paginate(blocks, { charsPerPage = 2800, headingStartsPage = fals
   let page = [];
   let used = 0;
   for (const block of blocks) {
-    const size = block.text.length + (block.type === "heading" ? 220 : 60);
+    const size = block.type === "image" ? 1400 : block.text.length + (block.type === "heading" ? 220 : 60);
     if (
       page.length &&
       (used + size > charsPerPage ||

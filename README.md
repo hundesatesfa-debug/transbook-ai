@@ -20,11 +20,24 @@ default engine, and MyMemory works with no key at all. Microsoft,
 Google Cloud and Amazon are also wired in, but they need a card even
 for free tiers — add them later if you get one.
 
-Honest limits: scanned, image-only PDFs have no text to extract and
-need OCR first (the site detects and tells you). MOBI is not
-generated; EPUB covers e-readers and converts easily. Free engines
-have daily limits; finished parts are saved, so a big book can
-continue the next day.
+Quality tools: test one page side by side across up to 3 of your own
+API keys plus the site Auto engine before translating the whole book;
+add a glossary/style rules box that is sent with every request; turn
+on the revision pass and the AI re-reads and fixes its own translation
+(doubles requests). You can also translate selected chapters only,
+watch a usage + rough-cost counter, keep images from the original PDF
+in the preview/HTML editions, download a bilingual edition (original +
+translation), listen to the book with your device's voices, share via
+your device's share menu, or download a standalone shareable HTML
+edition. Scanned PDFs can be read with in-browser OCR (Tesseract.js,
+loaded on click; English/Amharic; capped at 300 pages per run).
+
+Honest limits: MOBI is not generated; EPUB covers e-readers and
+converts easily. Free engines have daily limits; finished parts are
+saved, so a big book can continue the next day. Original images are
+embedded in preview/PDF/HTML/share editions; DOCX/EPUB carry a caption
+placeholder instead. No hosted share link is created — the HTML
+edition is a file you send or host yourself.
 
 ## Run it on your computer
 

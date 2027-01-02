@@ -36,15 +36,19 @@ async function loadZip() {
 }
 
 const state = {
-  fileName: "", totalPages: 0, blocks: [], chunks: [], translated: [],
+  fileName: "", totalPages: 0, blocks: [], allBlocks: [], chapters: [],
+  chunks: [], translated: [], images: [], usage: {}, hasOriginal: false,
   doneChunks: 0, running: false, paused: false, cancelled: false,
   previewPage: 0, reviewPage: 0, pdfDoc: null,
 };
 const selectedEngine = () =>
   document.querySelector('input[name="engine"]:checked')?.value || "auto";
 const ENGINE_NOTES = {
-  auto: "Auto uses the free engines first: Gemini if a key is set on the server, otherwise MyMemory. No card needed.",
+  auto: "Auto uses your own API keys first (if you added any below), then the site free chain: Gemini, Groq, OpenRouter, MyMemory.",
+  byok: "Your own API keys, tried in your order. If one reaches its limit, the next is tried automatically. Add keys below.",
   gemini: "Gemini is free and needs no card — the site owner adds a free key from aistudio.google.com. Daily free limit; progress is saved if you hit it.",
+  groq: "Groq is free and needs no card (console.groq.com). It is the automatic backup: if Gemini reaches its free limit, translation continues on Groq.",
+  openrouter: "OpenRouter free models need no card (openrouter.ai). Third in the automatic chain: Gemini, then Groq, then OpenRouter.",
   mymemory: "MyMemory is free with no key and no account, and runs straight from your browser so you get your own daily allowance (about 5,000 characters). Best for short books or testing. Choose the book's language above.",
   microsoft: "Microsoft Translator needs a server key; Azure requires a card even for its free tier.",
   google: "Google Cloud Translation needs a server key and a billing card.",
@@ -136,13 +140,21 @@ function saveToLibrary() {
     engine: selectedEngine(),
     words: state.translated.reduce((s, b) => s + countWords(b.text), 0),
     translated: state.translated,
+    original: state.hasOriginal ? state.blocks : [],
+    images: state.images,
     savedAt: new Date().toISOString(),
   };
+  const library = readLibrary().filter((b) => b.title !== entry.title);
+  library.unshift(entry);
   try {
-    const library = readLibrary().filter((b) => b.title !== entry.title);
-    library.unshift(entry);
     localStorage.setItem(LIBRARY_KEY, JSON.stringify(library.slice(0, 10)));
-  } catch (e) { /* too large for browser storage; downloads still work */ }
+  } catch (e) {
+    // Too large (often the images): retry without images/original.
+    try {
+      const slim = library.slice(0, 10).map((b) => ({ ...b, images: [], original: [] }));
+      localStorage.setItem(LIBRARY_KEY, JSON.stringify(slim));
+    } catch (e2) { /* downloads still work */ }
+  }
 }
 function coverColor(title) {
   let h = 0;
@@ -151,7 +163,10 @@ function coverColor(title) {
 }
 function openBook(book) {
   state.translated = book.translated || [];
-  state.blocks = book.translated || [];
+  state.hasOriginal = Boolean(book.original?.length);
+  state.blocks = state.hasOriginal ? book.original : book.translated || [];
+  state.allBlocks = state.blocks;
+  state.images = book.images || [];
   state.chunks = []; state.doneChunks = 0;
   state.fileName = book.sourceFile || book.title;
   $("docTitle").value = book.title;
@@ -263,7 +278,7 @@ function loadFile(file) {
   return loadPdf(file);
 }
 async function loadText(file) {
-  state.fileName = file.name; state.pdfDoc = null;
+  state.fileName = file.name; state.pdfDoc = null; state.images = [];
   if (!$("docTitle").value)
     $("docTitle").value = file.name.replace(/\.txt$/i, "").replace(/[_-]+/g, " ");
   setBook(textToBlocks(await file.text()), "text book");
@@ -279,6 +294,7 @@ async function loadPdf(file) {
   try {
     const pdfjs = await import(PDFJS_URL);
     pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+    state.pdfjs = pdfjs;
     state.pdfDoc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
     state.totalPages = state.pdfDoc.numPages;
     $("pageTo").max = state.totalPages;
@@ -293,7 +309,7 @@ async function loadPdf(file) {
   }
 }
 async function loadDocx(file) {
-  state.fileName = file.name; state.pdfDoc = null;
+  state.fileName = file.name; state.pdfDoc = null; state.images = [];
   $("bookInfo").textContent = `Reading ${file.name}…`;
   try {
     const JSZip = await loadZip();
@@ -348,8 +364,75 @@ async function extractPages() {
     if (pageNum % 10 === 0) await tick();
   }
   progress.hidden = true;
-  setBook(pagesToBlocks(pages), `${to - from + 1} pages`);
+  $("bookInfo").textContent = `${state.fileName} — keeping images from the original…`;
+  state.images = await extractPdfImages(from, to);
+  setBook(pagesToBlocks(pages),
+    `${to - from + 1} pages` + (state.images.length ? `, ${state.images.length} images kept` : ""));
 }
+
+/** Extract embedded PDF images (best effort, capped). Never blocks text. */
+async function extractPdfImages(from, to) {
+  const images = [];
+  const OPS = state.pdfjs?.OPS;
+  if (!OPS || !state.pdfDoc) return images;
+  for (let pageNum = from; pageNum <= to && images.length < 30; pageNum++) {
+    try {
+      const page = await state.pdfDoc.getPage(pageNum);
+      const ops = await page.getOperatorList();
+      for (let i = 0; i < ops.fnArray.length && images.length < 30; i++) {
+        const fn = ops.fnArray[i];
+        let img = null;
+        if (fn === OPS.paintInlineImageXObject) {
+          img = ops.argsArray[i][0];
+        } else if (fn === OPS.paintImageXObject || fn === OPS.paintImageMaskXObject) {
+          const name = ops.argsArray[i][0];
+          img = await new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(null), 3000);
+            try {
+              page.objs.get(name, (obj) => { clearTimeout(timer); resolve(obj); });
+            } catch (e) { clearTimeout(timer); resolve(null); }
+          });
+        }
+        const dataUrl = img && pdfImageToDataUrl(img);
+        if (dataUrl) images.push({ page: pageNum, dataUrl });
+      }
+    } catch (e) { /* image extraction is best effort */ }
+  }
+  return images;
+}
+function pdfImageToDataUrl(img) {
+  try {
+    const width = img.width, height = img.height;
+    if (!width || !height || (width < 80 && height < 80)) return null;
+    const scale = Math.min(1, 800 / Math.max(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (img.bitmap) {
+      ctx.drawImage(img.bitmap, 0, 0, canvas.width, canvas.height);
+    } else if (img.data && (img.kind === 2 || img.kind === 3)) {
+      const source = document.createElement("canvas");
+      source.width = width; source.height = height;
+      const sctx = source.getContext("2d");
+      const imageData = sctx.createImageData(width, height);
+      const channels = img.kind === 3 ? 4 : 3;
+      for (let px = 0; px < width * height; px++) {
+        imageData.data[px * 4] = img.data[px * channels];
+        imageData.data[px * 4 + 1] = img.data[px * channels + 1];
+        imageData.data[px * 4 + 2] = img.data[px * channels + 2];
+        imageData.data[px * 4 + 3] = channels === 4 ? img.data[px * 4 + 3] : 255;
+      }
+      sctx.putImageData(imageData, 0, 0);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    } else {
+      return null; // e.g. 1-bit masks: skip rather than guess
+    }
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+    return dataUrl.length > 700_000 ? null : dataUrl;
+  } catch (e) { return null; }
+}
+
 function itemsToText(items) {
   let text = "", lastY = null;
   for (const item of items) {
@@ -371,26 +454,34 @@ function itemsToText(items) {
 $("usePasteBtn").addEventListener("click", () => {
   const text = $("pasteText").value;
   if (!text.trim()) return showError("Paste some text first.");
-  state.fileName = "Pasted text";
+  state.fileName = "Pasted text"; state.images = [];
   setBook(textToBlocks(text), "pasted text");
 });
 function loadSample() {
-  state.fileName = "Sample book";
+  state.fileName = "Sample book"; state.images = [];
   if (!$("docTitle").value) $("docTitle").value = "The Sample Book";
   setBook(textToBlocks(SAMPLE_BOOK), "sample book");
 }
 $("sampleBtn").addEventListener("click", loadSample);
 $("heroSampleBtn").addEventListener("click", loadSample);
 
-function setBook(blocks, label) {
+function setBook(blocks, label, force = false) {
   const chars = blocks.reduce((sum, b) => sum + b.text.length, 0);
-  if (chars < 200) {
-    showError("Almost no text could be extracted. This PDF is probably scanned images — it needs OCR before translation.");
+  if (chars < 200 && !force) {
+    showError("Almost no text could be extracted. This PDF is probably scanned images — run OCR below to read the page images.");
     $("bookInfo").textContent = "";
+    $("ocrPanel").hidden = !state.pdfDoc;
+    go("upload");
     return;
   }
   showError("");
+  $("ocrPanel").hidden = true;
+  state.allBlocks = blocks;
   state.blocks = blocks;
+  state.hasOriginal = true;
+  state.usage = {};
+  renderUsage();
+  buildChapters();
   state.chunks = chunkBlocks(blocks, 8000);
   state.translated = [];
   state.doneChunks = 0;
@@ -408,6 +499,166 @@ function setBook(blocks, label) {
   updateDownloadButtons();
   go("analysis");
 }
+
+
+/* ---------- Chapter selection ---------- */
+function buildChapters() {
+  const segments = [];
+  let current = { title: "Front matter", blocks: [] };
+  for (const block of state.allBlocks) {
+    if (block.type === "heading" && current.blocks.length) {
+      segments.push(current);
+      current = { title: block.text, blocks: [block] };
+    } else {
+      if (block.type === "heading" && !current.blocks.length) current.title = block.text;
+      current.blocks.push(block);
+    }
+  }
+  if (current.blocks.length) segments.push(current);
+  state.chapters = segments.map((seg) => ({ ...seg, selected: true }));
+  const list = $("chapterList");
+  if (state.chapters.length <= 1) {
+    list.innerHTML = '<p class="note">Whole book (no chapters detected).</p>';
+    return;
+  }
+  list.innerHTML = state.chapters.map((seg, i) => {
+    const words = seg.blocks.reduce((sum, b) => sum + countWords(b.text), 0);
+    return `<label class="check"><input type="checkbox" data-chapter="${i}" checked> ` +
+      `${esc(seg.title.slice(0, 80))} <span class="muted">(${words.toLocaleString()} words)</span></label>`;
+  }).join("");
+  list.querySelectorAll("[data-chapter]").forEach((box) =>
+    box.addEventListener("change", () => {
+      state.chapters[Number(box.dataset.chapter)].selected = box.checked;
+      applyChapterSelection();
+    }));
+}
+function applyChapterSelection() {
+  const selected = state.chapters.filter((c) => c.selected).flatMap((c) => c.blocks);
+  if (!selected.length) {
+    showError("Select at least one chapter.");
+    return;
+  }
+  showError("");
+  const changed = selected.length !== state.blocks.length;
+  state.blocks = selected;
+  state.chunks = chunkBlocks(selected, 8000);
+  if (changed && state.doneChunks > 0) {
+    // Selection changed after translating: old parts no longer line up.
+    state.translated = [];
+    state.doneChunks = 0;
+    setStatus(`Chapter selection changed — ${state.chunks.length} parts to translate.`);
+  }
+  $("translateBtn").disabled = false;
+  renderAnalysis();
+  updateEstimate();
+  updateDownloadButtons();
+}
+
+/* ---------- Usage + rough cost counter ---------- */
+// Rough USD per million characters, for a warning estimate only.
+// Free engines are 0. BYOK prices vary by model; treat as ballpark.
+const ROUGH_RATES = {
+  auto: 0, gemini: 0, groq: 0, openrouter: 0, mymemory: 0,
+  deepseek: 0.5, openai: 2, anthropic: 5, mistral: 0.5, xai: 2,
+  together: 0.5, cerebras: 0.5, fireworks: 0.5, sambanova: 0.5,
+  perplexity: 1, custom: 1, microsoft: 10, google: 20, amazon: 15,
+};
+function usageLabel() {
+  const engine = selectedEngine();
+  if (engine === "byok" || (engine === "auto" && loadByokKeys().length)) {
+    const first = loadByokKeys()[0];
+    const label = BYOK_PROVIDERS_UI.find(([id]) => id === first?.provider)?.[1];
+    return { label: label ? `My keys (${label} first)` : "My keys", rateKey: first?.provider || "custom" };
+  }
+  return { label: engine, rateKey: engine };
+}
+function trackUsage(chars, countRevise = true) {
+  const { label, rateKey } = usageLabel();
+  const entry = state.usage[label] || { requests: 0, chars: 0, rateKey };
+  const multiplier = countRevise && $("reviseToggle")?.checked ? 2 : 1;
+  entry.requests += multiplier;
+  entry.chars += chars * multiplier;
+  state.usage[label] = entry;
+  renderUsage();
+}
+function renderUsage() {
+  const el = $("usageLine");
+  if (!el) return;
+  const entries = Object.entries(state.usage);
+  if (!entries.length) { el.textContent = ""; return; }
+  el.textContent = "Usage this book: " + entries.map(([label, u]) => {
+    const cost = (u.chars / 1_000_000) * (ROUGH_RATES[u.rateKey] ?? 1);
+    return `${label}: ${u.requests} requests, ${u.chars.toLocaleString()} characters, ` +
+      (cost > 0 ? `roughly $${cost.toFixed(2)} (estimate)` : "$0 (free)");
+  }).join(" · ");
+}
+
+/* ---------- Glossary + revision settings (remembered) ---------- */
+function initQualitySettings() {
+  try {
+    $("instructions").value = localStorage.getItem("transbook-instructions") || "";
+    $("reviseToggle").checked = localStorage.getItem("transbook-revise") === "1";
+  } catch (e) {}
+  $("instructions").addEventListener("input", () => {
+    try { localStorage.setItem("transbook-instructions", $("instructions").value); } catch (e) {}
+  });
+  $("reviseToggle").addEventListener("change", () => {
+    try { localStorage.setItem("transbook-revise", $("reviseToggle").checked ? "1" : "0"); } catch (e) {}
+  });
+}
+
+/* ---------- Quality test: compare engines on one page ---------- */
+async function qualityRequest(body) {
+  const headers = { "Content-Type": "application/json" };
+  const accessCode = $("accessCode").value.trim();
+  if (accessCode) headers["x-access-code"] = accessCode;
+  const response = await fetch("/api/translate", {
+    method: "POST", headers, body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Failed (HTTP ${response.status}).`);
+  return data.translated_text ?? "";
+}
+$("qualityBtn").addEventListener("click", async () => {
+  if (!state.blocks.length) { $("qualityStatus").textContent = "Load a book first."; return; }
+  const sample = state.blocks.map((b) => b.text).join("\n\n").slice(0, 1500);
+  const base = {
+    text: sample,
+    target_language: $("targetLanguage").value,
+    source_language: $("sourceLanguage").value,
+    instructions: $("instructions").value.trim(),
+    revise: false,
+  };
+  const columns = [{ label: "Original", run: async () => sample }];
+  for (const entry of loadByokKeys().slice(0, 3)) {
+    const label = BYOK_PROVIDERS_UI.find(([id]) => id === entry.provider)?.[1] || entry.provider;
+    columns.push({
+      label: entry.model ? `${label} · ${entry.model}` : label,
+      run: () => qualityRequest({ ...base, engine: "byok", api_keys: [entry], fallback_to_site: false }),
+    });
+  }
+  columns.push({
+    label: "Site Auto (free chain)",
+    run: () => qualityRequest({ ...base, engine: "auto", api_keys: [], fallback_to_site: true }),
+  });
+  $("qualityBtn").disabled = true;
+  $("qualityStatus").textContent = "Translating the sample…";
+  $("qualityResults").innerHTML = columns.map((col, i) =>
+    `<div class="quality-col"><h4>${esc(col.label)}</h4><p id="qualityCol${i}">…</p></div>`).join("");
+  await Promise.all(columns.map(async (col, i) => {
+    try {
+      const text = await col.run();
+      if (i > 0) trackUsage(sample.length, false);
+      $(`qualityCol${i}`).textContent = text;
+    } catch (err) {
+      const el = $(`qualityCol${i}`);
+      el.textContent = err.message;
+      el.className = "err";
+    }
+  }));
+  $("qualityStatus").textContent = "Done. Compare, then choose that engine above.";
+  $("qualityBtn").disabled = false;
+});
 
 /* ---------- Analysis ---------- */
 function renderAnalysis() {
@@ -440,9 +691,9 @@ function updateEstimate() {
   if (!state.blocks.length) { $("estimate").textContent = ""; return; }
   const chars = state.blocks.reduce((sum, b) => sum + b.text.length, 0);
   const engine = selectedEngine();
-  if (["gemini", "mymemory", "auto"].includes(engine)) {
+  if (["gemini", "groq", "openrouter", "mymemory", "auto", "byok"].includes(engine)) {
     $("estimate").textContent =
-      `About ${chars.toLocaleString()} characters. Free on ${engine} ` +
+      `About ${chars.toLocaleString()} characters. ${engine === "byok" ? "Charged to your own API keys" : "Free on " + engine} ` +
       `(daily free limits apply; finished parts are saved, so a big book can continue tomorrow).`;
     return;
   }
@@ -451,6 +702,95 @@ function updateEstimate() {
     `$${estimateCost(chars, engine).toFixed(2)} on ${engine} (free tiers may cover it). ` +
     `Nothing is charged until you press Translate.`;
 }
+
+/* ---------- Bring your own API keys (BYOK) ---------- */
+const BYOK_PROVIDERS_UI = [
+  ["deepseek", "DeepSeek", "deepseek-chat"],
+  ["openai", "OpenAI (ChatGPT)", "gpt-5-mini"],
+  ["anthropic", "Anthropic (Claude)", "claude-sonnet-4-5"],
+  ["gemini", "Google Gemini", "gemini-3.5-flash-lite"],
+  ["groq", "Groq", "openai/gpt-oss-120b"],
+  ["openrouter", "OpenRouter", "openrouter/free"],
+  ["mistral", "Mistral AI", "mistral-small-latest"],
+  ["xai", "xAI (Grok)", "grok-4-fast"],
+  ["together", "Together AI", "meta-llama/Llama-3.3-70B-Instruct-Turbo"],
+  ["cerebras", "Cerebras", "gpt-oss-120b"],
+  ["fireworks", "Fireworks AI", "accounts/fireworks/models/llama-v3p3-70b-instruct"],
+  ["sambanova", "SambaNova", "Meta-Llama-3.3-70B-Instruct"],
+  ["perplexity", "Perplexity", "sonar"],
+  ["custom", "Custom (OpenAI-compatible)", "model name"],
+];
+function loadByokKeys() {
+  try { return JSON.parse(localStorage.getItem("transbook-api-keys") || "[]"); }
+  catch { return []; }
+}
+function saveByokKeys(keys) {
+  try { localStorage.setItem("transbook-api-keys", JSON.stringify(keys)); } catch {}
+}
+function renderByok() {
+  const keys = loadByokKeys();
+  $("byokList").innerHTML = keys.length
+    ? keys.map((entry, i) => {
+        const label = BYOK_PROVIDERS_UI.find(([id]) => id === entry.provider)?.[1] || entry.provider;
+        return `<div class="row byok-row"><span>${i + 1}. <strong>${esc(label)}</strong> · ${esc(entry.model || "default model")} · key ••••${esc(entry.key.slice(-4))}</span>` +
+          `<span><button class="ghost-btn" data-byok-up="${i}" type="button" ${i === 0 ? "disabled" : ""}>↑</button>` +
+          `<button class="ghost-btn" data-byok-down="${i}" type="button" ${i === keys.length - 1 ? "disabled" : ""}>↓</button>` +
+          `<button class="ghost-btn" data-byok-remove="${i}" type="button">Remove</button></span></div>`;
+      }).join("")
+    : '<p class="note">No keys added yet. Auto will use the site free engines.</p>';
+  $("byokList").querySelectorAll("[data-byok-remove]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const keys2 = loadByokKeys();
+      keys2.splice(Number(btn.dataset.byokRemove), 1);
+      saveByokKeys(keys2); renderByok();
+    }));
+  const move = (from, to) => {
+    const keys2 = loadByokKeys();
+    const [item] = keys2.splice(from, 1);
+    keys2.splice(to, 0, item);
+    saveByokKeys(keys2); renderByok();
+  };
+  $("byokList").querySelectorAll("[data-byok-up]").forEach((btn) =>
+    btn.addEventListener("click", () => move(Number(btn.dataset.byokUp), Number(btn.dataset.byokUp) - 1)));
+  $("byokList").querySelectorAll("[data-byok-down]").forEach((btn) =>
+    btn.addEventListener("click", () => move(Number(btn.dataset.byokDown), Number(btn.dataset.byokDown) + 1)));
+}
+function initByok() {
+  const select = $("byokProvider");
+  if (!select) return;
+  select.innerHTML = BYOK_PROVIDERS_UI.map(([id, label]) =>
+    `<option value="${id}">${label}</option>`).join("");
+  const syncProvider = () => {
+    const [, , model] = BYOK_PROVIDERS_UI.find(([id]) => id === select.value);
+    $("byokModel").placeholder = model;
+    $("byokBaseField").hidden = select.value !== "custom";
+  };
+  select.addEventListener("change", syncProvider);
+  syncProvider();
+  $("byokAddBtn").addEventListener("click", () => {
+    const key = $("byokKey").value.trim();
+    if (!key) { showError("Paste an API key first."); return; }
+    if (select.value === "custom" && !$("byokBaseUrl").value.trim()) {
+      showError("Custom provider needs a base URL, e.g. https://api.example.com/v1");
+      return;
+    }
+    const keys = loadByokKeys();
+    keys.push({
+      provider: select.value,
+      key,
+      model: $("byokModel").value.trim(),
+      base_url: select.value === "custom" ? $("byokBaseUrl").value.trim() : "",
+    });
+    saveByokKeys(keys);
+    $("byokKey").value = "";
+    showError("");
+    renderByok();
+  });
+  renderByok();
+}
+
+initByok();
+initQualitySettings();
 document.querySelectorAll('input[name="engine"]')
   .forEach((radio) => radio.addEventListener("change", updateNote));
 $("targetLanguage").addEventListener("change", () => { updateNote(); renderAnalysis(); });
@@ -528,6 +868,7 @@ async function translateChunkWithRetry(chunk) {
   // routing via the server would make every visitor share the host's
   // already-exhausted allowance. Direct, each visitor has their own.
   if (selectedEngine() === "mymemory") {
+    trackUsage(chunkToText(chunk).length);
     return translateChunkMyMemoryDirect(
       chunk, $("sourceLanguage").value, $("targetLanguage").value,
     );
@@ -545,18 +886,23 @@ async function translateChunkWithRetry(chunk) {
           target_language: $("targetLanguage").value,
           engine: selectedEngine(),
           source_language: $("sourceLanguage").value,
+          api_keys: ["auto", "byok"].includes(selectedEngine()) ? loadByokKeys() : [],
+          fallback_to_site: $("byokFallback")?.checked !== false,
+          instructions: $("instructions").value.trim(),
+          revise: $("reviseToggle").checked,
         }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok)
         throw new Error(data.error || `Translation failed (HTTP ${response.status}).`);
+      trackUsage(chunkToText(chunk).length);
       return data.translated_text ?? "";
     } catch (err) {
       lastError = err;
       // Auto with no server key falls back to server-side MyMemory,
       // whose shared-IP allowance is often exhausted. Retry the same
       // chunk browser-direct, on the visitor's own allowance.
-      if (selectedEngine() === "auto" && /daily limit/i.test(err.message)) {
+      if (["auto", "byok", "gemini", "groq", "openrouter"].includes(selectedEngine()) && /daily limit/i.test(err.message)) {
         return translateChunkMyMemoryDirect(
           chunk, $("sourceLanguage").value, $("targetLanguage").value,
         );
@@ -575,7 +921,7 @@ function progressKey() {
 function saveProgress() {
   try {
     localStorage.setItem(progressKey(),
-      JSON.stringify({ doneChunks: state.doneChunks, translated: state.translated }));
+      JSON.stringify({ doneChunks: state.doneChunks, translated: state.translated, usage: state.usage }));
   } catch (e) { /* storage full: keep going */ }
 }
 function restoreProgress() {
@@ -585,6 +931,7 @@ function restoreProgress() {
         state.doneChunks === 0) {
       state.doneChunks = saved.doneChunks;
       state.translated = saved.translated || [];
+      if (saved.usage) { state.usage = saved.usage; renderUsage(); }
       setStatus(`Found saved progress: ${state.doneChunks} of ${state.chunks.length} parts already translated. Press Translate to continue.`);
       updateDownloadButtons();
     }
@@ -678,16 +1025,53 @@ function layoutSettings() {
     charsPerPage: Math.round(base * (17 / fontSize) * (1.75 / Number($("lineSpacing").value))),
   };
 }
+
+/* ---------- Bilingual + original images in output ---------- */
+function displayBlocks() {
+  const bilingual = $("bilingualToggle")?.checked && state.hasOriginal;
+  const blocks = [];
+  state.translated.forEach((block, i) => {
+    if (bilingual && state.blocks[i]) blocks.push({ ...state.blocks[i], orig: true });
+    blocks.push(block);
+  });
+  if (!state.images.length) return blocks;
+  const images = [...state.images].sort((a, b) => a.page - b.page);
+  const out = [];
+  let next = 0;
+  const imageBlock = (img) => ({
+    type: "image", text: `Image from original, page ${img.page}`,
+    page: img.page, dataUrl: img.dataUrl,
+  });
+  for (const block of blocks) {
+    out.push(block);
+    while (next < images.length && (block.page ?? 1) >= images[next].page) {
+      out.push(imageBlock(images[next])); next += 1;
+    }
+  }
+  while (next < images.length) { out.push(imageBlock(images[next])); next += 1; }
+  return out;
+}
+
 function bookPages() {
   const s = layoutSettings();
-  return paginate(state.translated, {
+  return paginate(displayBlocks(), {
     charsPerPage: s.charsPerPage,
     headingStartsPage: ["classic", "novel", "custom"].includes(s.template),
   });
 }
 function blockElement(block) {
+  if (block.type === "image") {
+    const figure = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = block.dataUrl; img.alt = block.text;
+    const caption = document.createElement("figcaption");
+    caption.textContent = block.text;
+    figure.append(img, caption);
+    return figure;
+  }
   if (block.type === "list") {
     const ul = document.createElement("ul");
+    if (block.orig) ul.className = "orig-block";
     for (const item of block.items || block.text.split("\n")) {
       const li = document.createElement("li"); li.textContent = item; ul.append(li);
     }
@@ -708,6 +1092,7 @@ function blockElement(block) {
     return table;
   }
   const el = document.createElement(block.type === "heading" ? "h4" : "p");
+  if (block.orig) el.className = "orig-block";
   el.textContent = block.text;
   return el;
 }
@@ -769,6 +1154,7 @@ function renderPreview() {
         ? ` (translated so far: ${state.doneChunks}/${state.chunks.length} parts)` : "")
     : state.blocks.length ? "Book loaded — translate it first" : "No book yet";
 }
+$("bilingualToggle").addEventListener("change", () => { state.previewPage = 0; renderPreview(); });
 $("prevPageBtn").addEventListener("click", () => {
   state.previewPage = Math.max(0, state.previewPage - 1); renderPreview();
 });
@@ -786,7 +1172,7 @@ $("nextPageBtn").addEventListener("click", () => {
 /* ---------- Downloads ---------- */
 function updateDownloadButtons() {
   const ready = state.translated.length > 0;
-  for (const id of ["pdfBtn","downloadTxtBtn","downloadHtmlBtn","downloadDocxBtn","downloadEpubBtn"])
+  for (const id of ["pdfBtn","downloadTxtBtn","downloadHtmlBtn","downloadDocxBtn","downloadEpubBtn","shareBtn","shareHtmlBtn","listenPlayBtn"])
     $(id).disabled = !ready;
 }
 function safeName() {
@@ -803,7 +1189,9 @@ function download(blob, filename) {
 function translatedPlainText() {
   const head = [$("docTitle").value.trim(), $("docAuthor").value.trim()]
     .filter(Boolean).join("\n");
-  const body = state.translated.map((b) => b.text).join("\n\n");
+  const body = displayBlocks().map((b) =>
+    b.type === "image" ? `[${b.text}]` : b.orig ? `[Original] ${b.text}` : b.text,
+  ).join("\n\n");
   return head ? `${head}\n\n${body}` : body;
 }
 $("downloadTxtBtn").addEventListener("click", () =>
@@ -841,15 +1229,17 @@ function bookHtmlBody() {
     if (toc.length > 1)
       html += `<h2>Contents</h2><ol>` + toc.map((e) => `<li>${esc(e.title)}</li>`).join("") + "</ol>";
   }
-  for (const block of state.translated) {
-    if (block.type === "heading") html += `<h2 class="chapter">${esc(block.text)}</h2>`;
+  for (const block of displayBlocks()) {
+    if (block.type === "image")
+      html += `<figure><img src="${block.dataUrl}" alt="${esc(block.text)}"><figcaption>${esc(block.text)}</figcaption></figure>`;
+    else if (block.type === "heading") html += `<h2 class="chapter">${esc(block.text)}</h2>`;
     else if (block.type === "list")
       html += "<ul>" + (block.items || []).map((i) => `<li>${esc(i)}</li>`).join("") + "</ul>";
     else if (block.type === "quote") html += `<blockquote>${esc(block.text)}</blockquote>`;
     else if (block.type === "table")
       html += "<table>" + (block.rows || []).map((r) =>
         "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") + "</table>";
-    else html += `<p>${esc(block.text)}</p>`;
+    else html += `<p${block.orig ? ' class="orig-block"' : ""}>${esc(block.text)}</p>`;
   }
   return html + "</div>";
 }
@@ -884,8 +1274,9 @@ $("downloadDocxBtn").addEventListener("click", async () => {
         for (const entry of toc) body += para(entry.title, "TOC1");
       }
     }
-    for (const block of state.translated) {
-      if (block.type === "heading") body += para(block.text, "Heading1");
+    for (const block of displayBlocks()) {
+      if (block.type === "image") body += para(`[${block.text} — see HTML edition for the image]`, "Quote");
+      else if (block.type === "heading") body += para(block.text, block.orig ? "Quote" : "Heading1");
       else if (block.type === "list")
         for (const item of block.items || []) body += para(item, "ListParagraph");
       else if (block.type === "quote") body += para(block.text, "Quote");
@@ -929,8 +1320,8 @@ $("downloadEpubBtn").addEventListener("click", async () => {
     const author = $("docAuthor").value.trim() || "Unknown";
     const lang = $("targetLanguage").value;
     const chapters = [{ title, blocks: [] }];
-    for (const block of state.translated) {
-      if (block.type === "heading" && chapters[chapters.length - 1].blocks.length)
+    for (const block of displayBlocks()) {
+      if (block.type === "heading" && !block.orig && chapters[chapters.length - 1].blocks.length)
         chapters.push({ title: block.text, blocks: [block] });
       else chapters[chapters.length - 1].blocks.push(block);
     }
@@ -938,14 +1329,15 @@ $("downloadEpubBtn").addEventListener("click", async () => {
       `<?xml version="1.0" encoding="utf-8"?>` +
       `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xmlEsc(chapter.title)}</title></head><body>` +
       chapter.blocks.map((block) => {
-        if (block.type === "heading") return `<h2>${xmlEsc(block.text)}</h2>`;
+        if (block.type === "image") return `<p><em>[${xmlEsc(block.text)} — see HTML edition for the image]</em></p>`;
+        if (block.type === "heading" && !block.orig) return `<h2>${xmlEsc(block.text)}</h2>`;
         if (block.type === "list")
           return "<ul>" + (block.items || []).map((i) => `<li>${xmlEsc(i)}</li>`).join("") + "</ul>";
         if (block.type === "quote") return `<blockquote>${xmlEsc(block.text)}</blockquote>`;
         if (block.type === "table")
           return "<table>" + (block.rows || []).map((r) =>
             "<tr>" + r.map((c) => `<td>${xmlEsc(c)}</td>`).join("") + "</tr>").join("") + "</table>";
-        return `<p>${xmlEsc(block.text)}</p>`;
+        return `<p${block.orig ? ' class="orig"' : ""}>${xmlEsc(block.text)}</p>`;
       }).join("") + "</body></html>";
     const zip = new JSZip();
     zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
@@ -1035,6 +1427,194 @@ $("coverDownloadBtn").addEventListener("click", () => {
   $("coverCanvas").toBlob((blob) => {
     if (blob) download(blob, `${safeName()}-cover.png`);
   }, "image/png");
+});
+
+
+/* ---------- OCR for scanned PDFs (Tesseract.js, loaded on click) ---------- */
+const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+$("ocrBtn").addEventListener("click", runOcr);
+async function runOcr() {
+  if (!state.pdfDoc) { $("ocrStatus").textContent = "Load a PDF first."; return; }
+  const from = $("pageMode").value === "range" ? Math.max(1, Number($("pageFrom").value) || 1) : 1;
+  let to = $("pageMode").value === "range"
+    ? Math.min(state.totalPages, Number($("pageTo").value) || state.totalPages)
+    : state.totalPages;
+  const MAX_OCR_PAGES = 300;
+  if (to - from + 1 > MAX_OCR_PAGES) {
+    to = from + MAX_OCR_PAGES - 1;
+    $("ocrStatus").textContent =
+      `OCR is capped at ${MAX_OCR_PAGES} pages per run — doing pages ${from}–${to}. Use a page range for the rest.`;
+  }
+  $("ocrBtn").disabled = true;
+  const progress = $("ocrProgress");
+  progress.hidden = false; progress.value = 0;
+  try {
+    if (!window.Tesseract) {
+      $("ocrStatus").textContent = "Loading OCR engine…";
+      await new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = TESSERACT_URL;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error(
+          "Could not load the OCR engine. OCR needs an internet connection the first time — check your connection and try again."));
+        document.head.append(script);
+      });
+    }
+    const worker = await window.Tesseract.createWorker($("ocrLang").value);
+    const pages = [];
+    try {
+      for (let pageNum = from; pageNum <= to; pageNum++) {
+        $("ocrStatus").textContent = `OCR page ${pageNum} of ${to}…`;
+        const page = await state.pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 2 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.min(2200, Math.floor(viewport.width));
+        canvas.height = Math.floor(viewport.height * (canvas.width / viewport.width));
+        await page.render({
+          canvasContext: canvas.getContext("2d"),
+          viewport: page.getViewport({ scale: canvas.width / page.getViewport({ scale: 1 }).width }),
+        }).promise;
+        const { data } = await worker.recognize(canvas);
+        pages.push(data.text || "");
+        progress.value = Math.round(((pageNum - from + 1) / (to - from + 1)) * 100);
+        await tick();
+      }
+    } finally {
+      await worker.terminate().catch(() => {});
+    }
+    progress.hidden = true;
+    const blocks = pagesToBlocks(pages);
+    const chars = blocks.reduce((sum, b) => sum + b.text.length, 0);
+    if (chars < 200) {
+      $("ocrStatus").textContent =
+        "OCR found almost no text. Try the other OCR language, or a clearer scan.";
+      return;
+    }
+    state.images = [];
+    setBook(blocks, `OCR, ${to - from + 1} pages`, true);
+  } catch (err) {
+    progress.hidden = true;
+    $("ocrStatus").textContent = err.message || String(err);
+  } finally {
+    $("ocrBtn").disabled = false;
+  }
+}
+
+/* ---------- Audiobook (device voices, no key) ---------- */
+const SPEECH_LANGS = { am: "am-ET", om: "om-ET", ti: "ti-ET", en: "en-US", ar: "ar-SA",
+  fr: "fr-FR", es: "es-ES", pt: "pt-PT", de: "de-DE", it: "it-IT", nl: "nl-NL",
+  ru: "ru-RU", uk: "uk-UA", tr: "tr-TR", fa: "fa-IR", ur: "ur-PK", hi: "hi-IN",
+  bn: "bn-BD", sw: "sw-KE", so: "so-SO", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR" };
+let listenQueue = [];
+function populateVoices() {
+  const select = $("voiceSelect");
+  if (!("speechSynthesis" in window)) {
+    $("listenNote").textContent = "This browser has no built-in speech voices.";
+    return;
+  }
+  const lang = SPEECH_LANGS[$("targetLanguage").value] || $("targetLanguage").value;
+  const prefix = lang.split("-")[0];
+  const voices = speechSynthesis.getVoices();
+  const matching = voices.filter((v) => v.lang?.toLowerCase().startsWith(prefix));
+  const shown = matching.length ? matching : voices;
+  select.innerHTML = shown.map((v, i) =>
+    `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join("");
+  $("listenNote").textContent = matching.length
+    ? `${matching.length} voice(s) for ${LANG_NAMES[$("targetLanguage").value] || lang} on this device.`
+    : `No ${LANG_NAMES[$("targetLanguage").value] || lang} voice on this device — showing all voices; pronunciation may be poor.`;
+}
+if ("speechSynthesis" in window) {
+  populateVoices();
+  speechSynthesis.onvoiceschanged = populateVoices;
+  $("targetLanguage").addEventListener("change", populateVoices);
+}
+$("listenPlayBtn").addEventListener("click", () => {
+  if (!("speechSynthesis" in window) || !state.translated.length) return;
+  if (speechSynthesis.paused) { speechSynthesis.resume(); }
+  else {
+    speechSynthesis.cancel();
+    const lang = SPEECH_LANGS[$("targetLanguage").value] || $("targetLanguage").value;
+    const voice = speechSynthesis.getVoices()
+      .find((v) => v.name === $("voiceSelect").value);
+    listenQueue = state.translated
+      .filter((b) => b.type !== "image")
+      .flatMap((b) => b.text.match(/[^.!?።]+[.!?።]?\s*/g) || [b.text])
+      .map((t) => t.trim()).filter(Boolean);
+    for (const sentence of listenQueue) {
+      const utterance = new SpeechSynthesisUtterance(sentence);
+      utterance.lang = lang;
+      if (voice) utterance.voice = voice;
+      utterance.rate = Number($("voiceRate").value) || 1;
+      speechSynthesis.speak(utterance);
+    }
+  }
+  $("listenPauseBtn").disabled = false;
+  $("listenStopBtn").disabled = false;
+  $("listenNote").textContent = "Playing…";
+});
+$("listenPauseBtn").addEventListener("click", () => {
+  if (!("speechSynthesis" in window)) return;
+  if (speechSynthesis.paused) { speechSynthesis.resume(); $("listenPauseBtn").textContent = "Pause"; }
+  else { speechSynthesis.pause(); $("listenPauseBtn").textContent = "Resume"; }
+});
+$("listenStopBtn").addEventListener("click", () => {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  $("listenPauseBtn").disabled = true;
+  $("listenStopBtn").disabled = true;
+  $("listenPauseBtn").textContent = "Pause";
+  $("listenNote").textContent = "Stopped.";
+});
+
+/* ---------- Share / shareable HTML edition ---------- */
+function standaloneHtml() {
+  const title = $("docTitle").value.trim() || "Translated Book";
+  const author = $("docAuthor").value.trim();
+  const toc = tableOfContents(state.translated);
+  const body = displayBlocks().map((block) => {
+    if (block.type === "image")
+      return `<figure><img src="${block.dataUrl}" alt="${esc(block.text)}"><figcaption>${esc(block.text)}</figcaption></figure>`;
+    if (block.type === "heading") return `<h2>${esc(block.text)}</h2>`;
+    if (block.type === "list")
+      return "<ul>" + (block.items || []).map((i) => `<li>${esc(i)}</li>`).join("") + "</ul>";
+    if (block.type === "quote") return `<blockquote>${esc(block.text)}</blockquote>`;
+    if (block.type === "table")
+      return "<table>" + (block.rows || []).map((r) =>
+        "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") + "</table>";
+    return `<p${block.orig ? ' class="orig"' : ""}>${esc(block.text)}</p>`;
+  }).join("\n");
+  return `<!doctype html><html lang="${$("targetLanguage").value}"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+    `<title>${esc(title)}</title><style>` +
+    `:root{--bg:#fdfaf2;--fg:#1c1a15;--muted:#6b6250;--accent:#b07d1e}` +
+    `@media (prefers-color-scheme:dark){:root{--bg:#0b1f3a;--fg:#eef3fb;--muted:#a9bcd8;--accent:#d9a441}}` +
+    `body{background:var(--bg);color:var(--fg);font-family:Georgia,serif;max-width:720px;margin:0 auto;padding:32px 20px;line-height:1.75}` +
+    `h1{text-align:center}.author{text-align:center;color:var(--muted)}h2{color:var(--accent);margin-top:2em}` +
+    `p{text-align:justify}.orig{color:var(--muted);font-size:.92em;border-left:3px solid var(--accent);padding-left:10px}` +
+    `figure{text-align:center}img{max-width:100%}figcaption{color:var(--muted);font-size:.85em}` +
+    `table{border-collapse:collapse}td{border:1px solid var(--muted);padding:6px 10px}` +
+    `button{position:fixed;top:12px;right:12px;padding:8px 14px;border-radius:999px;border:1px solid var(--accent);background:transparent;color:var(--fg);cursor:pointer}` +
+    `</style></head><body>` +
+    `<button onclick="var r=document.documentElement.style;var d=getComputedStyle(document.body).backgroundColor==='rgb(11, 31, 58)';r.setProperty('--bg',d?'#fdfaf2':'#0b1f3a');r.setProperty('--fg',d?'#1c1a15':'#eef3fb')">Dark / Light</button>` +
+    `<h1>${esc(title)}</h1>` + (author ? `<p class="author">${esc(author)}</p>` : "") +
+    (toc.length > 1 ? `<h2>Contents</h2><ol>` + toc.map((e) => `<li>${esc(e.title)}</li>`).join("") + "</ol>" : "") +
+    body +
+    `<p class="author">Translated with TransBook AI</p></body></html>`;
+}
+$("shareHtmlBtn").addEventListener("click", () =>
+  download(new Blob([standaloneHtml()], { type: "text/html;charset=utf-8" }),
+    `${safeName()}-${$("targetLanguage").value}-share.html`));
+$("shareBtn").addEventListener("click", async () => {
+  const title = $("docTitle").value.trim() || "Translated Book";
+  const file = new File([standaloneHtml()], `${safeName()}-share.html`, { type: "text/html" });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ title, files: [file] });
+    } else if (navigator.share) {
+      await navigator.share({ title, text: `${title} — translated with TransBook AI` });
+    } else {
+      download(file, file.name);
+    }
+  } catch (e) { /* user cancelled the share menu */ }
 });
 
 const SAMPLE_BOOK = `CHAPTER 1

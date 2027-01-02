@@ -107,6 +107,21 @@
     <textarea id="pasteText" placeholder="Paste book text here…" spellcheck="false"></textarea>
     <button id="usePasteBtn" class="ghost-btn" type="button">Use this text</button>
   </details>
+  <div id="ocrPanel" class="card wide" hidden>
+    <h3>Scanned book? Run OCR</h3>
+    <p class="note">This PDF looks like scanned images with little or no text. OCR reads the page images in your browser. It is slow — a few seconds per page — and needs an internet connection the first time to load the OCR engine.</p>
+    <div class="row">
+      <label class="field inline"><span>OCR language</span>
+        <select id="ocrLang">
+          <option value="eng" selected>English</option>
+          <option value="amh">Amharic</option>
+          <option value="eng+amh">English + Amharic</option>
+        </select></label>
+      <button id="ocrBtn" class="primary-btn" type="button">Run OCR</button>
+      <span id="ocrStatus" class="muted" role="status"></span>
+    </div>
+    <progress id="ocrProgress" max="100" value="0" hidden></progress>
+  </div>
   <p id="uploadError" class="error" role="alert" hidden></p>
 </section>
 
@@ -144,7 +159,10 @@
       <fieldset class="field engine-field"><legend>Engine</legend>
         <div class="segmented" role="radiogroup" aria-label="Translation engine">
           <label><input type="radio" name="engine" value="auto" checked><span>Auto</span></label>
+          <label><input type="radio" name="engine" value="byok"><span>My API keys</span></label>
           <label><input type="radio" name="engine" value="gemini"><span>Gemini · Free, no card</span></label>
+          <label><input type="radio" name="engine" value="groq"><span>Groq · Free backup</span></label>
+          <label><input type="radio" name="engine" value="openrouter"><span>OpenRouter · Free backup</span></label>
           <label><input type="radio" name="engine" value="mymemory"><span>MyMemory · Free, no key</span></label>
           <label><input type="radio" name="engine" value="microsoft"><span>Microsoft</span></label>
           <label><input type="radio" name="engine" value="google"><span>Google</span></label>
@@ -153,6 +171,37 @@
     </div>
     <p id="engineNote" class="note"></p>
     <p id="estimate" class="note"></p>
+
+    <details id="byokPanel"><summary>Use your own API keys — any provider, as many as you want</summary>
+      <p class="note">Add your own keys for DeepSeek, OpenAI, Claude, Gemini, Groq, OpenRouter, Mistral, Grok, Together, Cerebras, Fireworks, SambaNova, Perplexity — or any OpenAI-compatible service. Add as many as you like: if one reaches its limit, the next is tried automatically. Keys are stored only in this browser, sent only to translate your book, and never stored on the server.</p>
+      <label class="field"><span>Provider</span>
+        <select id="byokProvider"></select></label>
+      <label class="field"><span>API key</span>
+        <input id="byokKey" type="password" autocomplete="off" placeholder="Paste your API key"></label>
+      <label class="field"><span>Model (optional — leave empty for the default)</span>
+        <input id="byokModel" type="text" autocomplete="off" placeholder="Default model"></label>
+      <label class="field" id="byokBaseField" hidden><span>Base URL (custom provider)</span>
+        <input id="byokBaseUrl" type="url" autocomplete="off" placeholder="https://api.example.com/v1"></label>
+      <div class="row">
+        <button id="byokAddBtn" class="primary-btn" type="button">Add key</button>
+        <label class="note"><input id="byokFallback" type="checkbox" checked> If all my keys fail, fall back to the site's free engines</label>
+      </div>
+      <div id="byokList"></div>
+    </details>
+    <details id="chapterPanel"><summary>Chapters to translate</summary>
+      <p class="note">Uncheck chapters you do not need (index, references) to save requests.</p>
+      <div id="chapterList"></div>
+    </details>
+    <label class="field"><span>Glossary &amp; style rules (optional)</span>
+      <textarea id="instructions" rows="3" maxlength="4000" spellcheck="false"
+        placeholder="e.g. Formal written Afan Oromo. Double long vowels (aa, ee, ii, oo, uu). Translate &quot;mindset&quot; as &quot;ilaalcha&quot;. Keep names unchanged."></textarea></label>
+    <label class="check"><input id="reviseToggle" type="checkbox"> Revision pass — the AI re-reads and fixes its own translation (doubles requests; AI engines only)</label>
+    <details id="qualityPanel"><summary>Test quality first — compare engines on one page</summary>
+      <p class="note">Translates the first page of your book with up to 3 of your keys plus the site Auto engine, side by side. Pick the best before translating the whole book.</p>
+      <button id="qualityBtn" class="primary-btn" type="button">Run quality test</button>
+      <span id="qualityStatus" class="muted" role="status"></span>
+      <div id="qualityResults" class="quality-grid"></div>
+    </details>
     <details><summary>Access code</summary>
       <label class="field"><span>Only if the site owner set one</span>
       <input id="accessCode" type="password" autocomplete="off" placeholder="Access code"></label>
@@ -174,6 +223,7 @@
     <progress id="translateProgress" max="100" value="0" hidden></progress>
     <p id="status" class="muted" role="status"></p>
     <p id="error" class="error" role="alert" hidden></p>
+    <p id="usageLine" class="note" role="status"></p>
     <p class="note">Progress is saved on this device after every part. You can close the tab and continue later.</p>
     <div class="row">
       <button class="ghost-btn" data-go="review" type="button">Review translation</button>
@@ -264,7 +314,27 @@
       <button id="downloadHtmlBtn" class="ghost-btn" type="button" disabled>Download .html</button>
       <button class="ghost-btn" data-go="cover" type="button">Design the cover</button>
     </div>
-    <p class="note">PDF uses your browser's print dialog — choose “Save as PDF”. MOBI is not generated; EPUB covers e-readers.</p>
+    <label class="check"><input id="bilingualToggle" type="checkbox"> Bilingual edition — original and translation together (preview, PDF, TXT, HTML, DOCX, EPUB)</label>
+    <div class="row">
+      <button id="shareBtn" class="ghost-btn" type="button" disabled>Share book</button>
+      <button id="shareHtmlBtn" class="ghost-btn" type="button" disabled>Download shareable HTML edition</button>
+    </div>
+    <p class="note">PDF uses your browser's print dialog — choose “Save as PDF”. MOBI is not generated; EPUB covers e-readers. Share uses your device's share menu; the HTML edition is one file you can send or host anywhere — no hosted link is created.</p>
+  </div>
+  <div class="card wide">
+    <h3>Listen — audiobook</h3>
+    <div class="row">
+      <button id="listenPlayBtn" class="primary-btn" type="button" disabled>Play</button>
+      <button id="listenPauseBtn" class="ghost-btn" type="button" disabled>Pause</button>
+      <button id="listenStopBtn" class="ghost-btn" type="button" disabled>Stop</button>
+      <label class="field inline"><span>Voice</span><select id="voiceSelect"></select></label>
+      <label class="field inline"><span>Speed</span>
+        <select id="voiceRate">
+          <option value="0.75">Slow</option><option value="1" selected>Normal</option>
+          <option value="1.25">Fast</option><option value="1.5">Faster</option>
+        </select></label>
+    </div>
+    <p id="listenNote" class="note" role="status">Uses your device's built-in voices — no key needed.</p>
   </div>
 </section>
 

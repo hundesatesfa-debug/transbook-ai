@@ -100,3 +100,61 @@ test("gemini without a key is a clear 503; mymemory quota is a 502", async () =>
   assert.equal(quota.status, 502);
   assert.match(quota.json.error, /daily limit/);
 });
+
+test("instructions and revise pass through, capped at 4000 chars", async () => {
+  let seen;
+  const { status } = await handleTranslate(
+    { text: "Hello", target_language: "om", engine: "byok",
+      instructions: "x".repeat(5000), revise: true },
+    {},
+    async (text, target, engine, source, options) => { seen = options; return "ok"; },
+  );
+  assert.equal(status, 200);
+  assert.equal(seen.instructions.length, 4000);
+  assert.equal(seen.revise, true);
+});
+
+test("lib: glossary reaches the prompt and revise runs an editor pass", async () => {
+  const { translate } = await import("./lib/translation.mjs");
+  const prompts = [];
+  const realFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "test-key";
+  globalThis.fetch = async (url, opts) => {
+    prompts.push(JSON.parse(opts.body).contents[0].parts[0].text);
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify({
+        candidates: [{ content: { parts: [{ text: prompts.length === 1 ? "draft" : "polished" }] } }],
+      }),
+    };
+  };
+  try {
+    const out = await translate("Hello", "om", "gemini", "en", {
+      instructions: "Translate mindset as ilaalcha.", revise: true,
+    });
+    assert.equal(out, "polished");
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0], /ilaalcha/);
+    assert.match(prompts[1], /editor/);
+    assert.match(prompts[1], /draft/);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.GEMINI_API_KEY;
+  }
+});
+
+test("lib: BYOK chain falls to next key on limit", async () => {
+  const { translate } = await import("./lib/translation.mjs");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes("deepseek")
+    ? { ok: false, status: 429, text: async () => "rate limit" }
+    : { ok: true, status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: "Akkam" } }] }) };
+  try {
+    const out = await translate("How are you", "om", "byok", "en", {
+      userKeys: [{ provider: "deepseek", key: "k1" }, { provider: "openai", key: "k2" }],
+      fallbackToSite: false,
+    });
+    assert.equal(out, "Akkam");
+  } finally { globalThis.fetch = realFetch; }
+});

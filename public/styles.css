@@ -122,3 +122,17 @@ progress{width:100%;height:18px;margin:12px 0}
   .print-book p{text-align:justify}
   .print-book table{border-collapse:collapse} .print-book td{border:1px solid #bbb;padding:6px}
 }
+
+/* Quality test, chapters, bilingual, images, listen */
+.quality-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:12px}
+.quality-col{border:1px solid var(--line);border-radius:var(--radius);padding:12px;background:var(--panel2);min-width:0}
+.quality-col h4{margin:0 0 8px;color:var(--accent)}
+.quality-col p{white-space:pre-wrap;word-break:break-word;font-size:14px;margin:0}
+.quality-col .err{color:var(--error)}
+#chapterList{max-height:260px;overflow:auto}
+#chapterList .check{display:block;margin:6px 0}
+.preview .orig-block,.print-book .orig-block{color:#6b6250;font-size:.92em;border-left:3px solid #d9a441;padding-left:10px}
+.preview figure,.print-book figure{margin:1em 0;text-align:center}
+.preview figure img,.print-book figure img{max-width:100%;height:auto;border-radius:6px}
+.preview figcaption,.print-book figcaption{font-size:.82em;color:#6b6250;margin-top:4px}
+textarea#instructions{width:100%}
