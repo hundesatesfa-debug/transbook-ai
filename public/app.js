@@ -400,6 +400,9 @@ function setBook(blocks, label) {
     `${state.fileName} — ${label}, ${words.toLocaleString()} words, ` +
     `${chars.toLocaleString()} characters, ${state.chunks.length} translation parts.`;
   $("translateBtn").disabled = false;
+  $("translateProgress").hidden = true;
+  $("translateProgress").value = 0;
+  setStatus(`Ready — ${state.chunks.length} parts to translate. Press Translate book to start.`);
   restoreProgress();
   updateEstimate();
   updateDownloadButtons();
