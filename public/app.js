@@ -7,9 +7,9 @@ import {
 const $ = (id) => document.getElementById(id);
 const RTL = new Set(["ar", "ur", "fa", "he"]);
 const NOT_ON_AMAZON = new Set(["om", "ti"]);
-const PDFJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs";
-const PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
-const JSZIP_URL = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
+const PDFJS_URL = "/vendor/pdf.min.mjs";
+const PDFJS_WORKER = "/vendor/pdf.worker.min.mjs";
+const JSZIP_URL = "/vendor/jszip.min.js";
 const LIBRARY_KEY = "translated-books-library";
 const PROFILE_KEY = "transbook-local-profile";
 const LANG_NAMES = {am:"Amharic",om:"Afan Oromo",en:"English",ti:"Tigrinya",ar:"Arabic",fr:"French",es:"Spanish",pt:"Portuguese",de:"German",it:"Italian",nl:"Dutch",ru:"Russian",uk:"Ukrainian",tr:"Turkish",fa:"Persian",ur:"Urdu",hi:"Hindi",bn:"Bengali",sw:"Swahili",so:"Somali",zh:"Chinese",ja:"Japanese",ko:"Korean"};
